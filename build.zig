@@ -228,6 +228,11 @@ pub fn build(b: *std.Build) !void {
     const freetype_option = b.option(bool, "freetype", "Freetype (or stb_truetype if false) for font rendering (default is backend specific)");
     const tiny_file_dialogs_option = b.option(bool, "tiny-file-dialogs", "OS-native file dialogs (default is backend specific)");
     const stb_image_option = b.option(bool, "stb-image", "Build stb_image (default is backend specific, some include stb_image)");
+    const stb_image_write_flags = b.option(
+        []const []const u8,
+        "stb-image-write-flags",
+        "Extra C flags for stb_image_write, which encodes PNGs/JPGs (e.g. dvui.testing snapshots). E.g. -O3 -fno-sanitize=undefined to keep encoding fast in debug builds",
+    ) orelse &.{};
     const tree_sitter_option = b.option(bool, "tree-sitter", "Build tree sitter (default is backend specific)");
 
     const wio_joystick = b.option(bool, "wio_joystick", "Enable joystick for wio dependency");
@@ -321,6 +326,7 @@ pub fn build(b: *std.Build) !void {
         .tiny_file_dialogs = tiny_file_dialogs_option,
         .linux_display_backend = linux_display_backend,
         .stb_image = stb_image_option,
+        .stb_image_write_flags = stb_image_write_flags,
         .tree_sitter = tree_sitter_option,
         .wio_joystick = wio_joystick,
         .wio_audio = wio_audio,
@@ -1199,6 +1205,8 @@ const DvuiModuleOptions = struct {
     freetype: ?bool,
     linux_display_backend: ?LinuxDisplayBackend = null,
     stb_image: ?bool,
+    /// extra C flags for stb_image_write (if `stb_image`)
+    stb_image_write_flags: []const []const u8 = &.{},
     tree_sitter: ?bool,
     wio_joystick: ?bool = null,
     wio_audio: ?bool = null,
@@ -1456,11 +1464,13 @@ pub fn addDvuiModule(
     const stb_image = opts.stb_image orelse @panic("stb_image was null");
     if (stb_image) {
         dvui_mod.addCSourceFiles(.{
-            .files = &.{
-                stb_source ++ "stb_image_impl.c",
-                stb_source ++ "stb_image_write_impl.c",
-            },
+            .files = &.{stb_source ++ "stb_image_impl.c"},
             .flags = stb_flags,
+        });
+        dvui_mod.addCSourceFiles(.{
+            .files = &.{stb_source ++ "stb_image_write_impl.c"},
+            // later flags win, so these can override the optimize mode's (e.g. -O3 in debug builds)
+            .flags = std.mem.concat(b.allocator, []const u8, &.{ stb_flags, opts.stb_image_write_flags }) catch @panic("OOM"),
         });
     }
 
