@@ -421,13 +421,13 @@ pub fn textRunCreateEmpty(self: *AccessKit, node_id: dvui.Id, controlling_widget
 }
 
 /// Returns a point in the middle of the access kit's node's bounds (i.e. the widget's bounds)
-fn boundsMidPoint(ak_node: *Node, request: ActionRequest) error{UnknownBounds}!dvui.Point.Physical {
+fn boundsMidPoint(ak_node: *Node, request: *const ActionRequest) error{UnknownBounds}!dvui.Point.Physical {
     const bounds = blk: {
         const bounds_maybe = nodeBounds(ak_node);
         if (bounds_maybe.has_value) {
             break :blk bounds_maybe.value;
         } else {
-            log.debug("Action {d} received for a target {x} without node bounds.", .{ request.action, request.target });
+            log.debug("Action {d} received for a target {x} without node bounds.", .{ request.action, request.target_node });
             return error.UnknownBounds;
         }
     };
@@ -461,7 +461,12 @@ fn processActions(self: *AccessKit) void {
                 _ = window.addEventPointer(.{ .button = .left, .action = .release, .target_id = @fromBackingInt(@intCast(request.target_node)) }) catch |err| logEventAddError(@src(), err);
             },
             Action.focus => {
-                // AK TODO:
+                const ak_node = self.nodes.get(@enumFromInt(request.target_node)) orelse {
+                    log.debug("Action {d} received for a target {x} without a node.", .{ request.action, request.target_node });
+                    continue;
+                };
+                const mid_point = boundsMidPoint(ak_node, request) catch continue;
+                _ = window.addEventFocus(.{ .pt = mid_point, .target_id = @enumFromInt(request.target_node) }) catch |err| logEventAddError(@src(), err);
             },
             Action.set_value => {
                 const ak_node = self.nodes.get(@fromBackingInt(@intCast(request.target_node))) orelse {
