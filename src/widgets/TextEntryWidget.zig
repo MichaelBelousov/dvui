@@ -1124,7 +1124,7 @@ pub fn processEvent(self: *TextEntryWidget, e: *Event) void {
                 .value => |set| {
                     e.handle(@src(), self.data());
                     var new = std.mem.sliceTo(set.txt, 0);
-                    if (self.init_opts.multiline) {
+                    if (self.init_opts.multiline or new.len == 0) {
                         self.textTyped(new, set.selected);
                     } else {
                         var i: usize = 0;
@@ -1629,4 +1629,42 @@ test "text delete to line start and end multiline" {
     try dvui.testing.pressKey(.delete, ctrl_shift);
     try dvui.testing.settle(Local.frame);
     try std.testing.expectEqualStrings("abc\n\nghi", Local.text);
+}
+
+test "targeted text replaces text in unfocused entry" {
+    var t = try dvui.testing.init(.{});
+    defer t.deinit();
+
+    const Local = struct {
+        var buf: [20]u8 = @splat(0);
+
+        fn frame() !dvui.App.Result {
+            var other = dvui.textEntry(@src(), .{}, .{ .tag = "other" });
+            other.deinit();
+            var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &buf }, .password_char = "*" }, .{ .tag = "entry" });
+            entry.deinit();
+            return .ok;
+        }
+
+        fn fill(text: []const u8) !void {
+            const cw = dvui.currentWindow();
+            const id = dvui.tagGet("entry").?.id;
+            _ = try cw.addEventTextSelect(.{ .start = 0, .end = std.math.maxInt(usize), .target_id = id });
+            _ = try cw.addEventText(.{ .text = text, .target_id = id });
+            try dvui.testing.settle(frame);
+        }
+    };
+
+    try dvui.testing.settle(Local.frame);
+    try dvui.testing.pressKey(.tab, .none);
+    try dvui.testing.settle(Local.frame);
+    try dvui.testing.expectFocused("other");
+
+    try Local.fill("first");
+    try std.testing.expectEqualStrings("first", std.mem.sliceTo(&Local.buf, 0));
+    try Local.fill("second one");
+    try std.testing.expectEqualStrings("second one", std.mem.sliceTo(&Local.buf, 0));
+    try Local.fill("");
+    try std.testing.expectEqualStrings("", std.mem.sliceTo(&Local.buf, 0));
+    try dvui.testing.expectFocused("other");
 }
