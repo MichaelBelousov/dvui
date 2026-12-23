@@ -47,7 +47,9 @@ status: enum {
 mutex: Io.Mutex = .init,
 
 fn AdapterType() type {
-    if (dvui.accesskit_enabled and builtin.os.tag == .windows) {
+    if (dvui.accesskit_enabled and dvui.backend.kind == .web) {
+        return *c.accesskit_web_adapter;
+    } else if (dvui.accesskit_enabled and builtin.os.tag == .windows) {
         if (dvui.backend.kind == .dx11) {
             return *c.accesskit_windows_adapter;
         } else {
@@ -65,7 +67,9 @@ fn AdapterType() type {
 pub fn initialize(self: *AccessKit) void {
     const window: *dvui.Window = @alignCast(@fieldParentPtr("accesskit", self));
 
-    if (builtin.os.tag == .windows) {
+    if (dvui.backend.kind == .web) {
+        self.adapter = c.accesskit_web_adapter_new(dvui.backend.accesskit_host, initialTreeUpdate, self, doAction, self) orelse @panic("null");
+    } else if (builtin.os.tag == .windows) {
         if (dvui.backend.kind == .dx11) {
             self.adapter = c.accesskit_windows_adapter_new(
                 windowsHWND(window),
@@ -622,7 +626,9 @@ pub fn pushUpdates(self: *AccessKit) void {
     // Created events will not be processed until the start of the next frame.
     self.processActions();
 
-    if (builtin.os.tag == .windows) {
+    if (dvui.backend.kind == .web) {
+        c.accesskit_web_adapter_update_if_active(self.adapter.?, frameTreeUpdate, self);
+    } else if (builtin.os.tag == .windows) {
         if (dvui.backend.kind == .dx11) {
             const queued_events = c.accesskit_windows_adapter_update_if_active(self.adapter.?, frameTreeUpdate, self);
             if (queued_events) |events| {
@@ -679,7 +685,9 @@ pub fn deinit(self: *AccessKit) void {
     self.nodes.clearAndFree(window.gpa);
     self.text_runs.clearAndFree(window.gpa);
 
-    if (builtin.os.tag == .windows)
+    if (dvui.backend.kind == .web)
+        c.accesskit_web_adapter_free(self.adapter.?)
+    else if (builtin.os.tag == .windows)
         if (dvui.backend.kind == .dx11) {
             c.accesskit_windows_adapter_free(self.adapter.?);
         } else {
@@ -767,6 +775,24 @@ fn doAction(request: [*c]c.accesskit_action_request, userdata: ?*anyopaque) call
         actionRequestFree(request);
     };
     dvui.refresh(window, @src(), null);
+}
+
+/// Give the adapter the text of a `password_input` node, which must not be in
+/// the node's value. Only the web uses it, to fill in the `<input>` that the
+/// browser's password manager works with.
+pub fn passwordValue(self: *AccessKit, id: dvui.Id, value: []const u8) void {
+    if (!dvui.accesskit_enabled or dvui.backend.kind != .web) return;
+    const adapter = self.adapter orelse return;
+    c.accesskit_web_adapter_set_password_value(adapter, c.ACCESSKIT_TREE_ID_ROOT, id.asU64(), value.ptr, value.len);
+}
+
+/// Say that what was entered in the form around a widget was accepted, like
+/// after logging in. Only the web uses it, where it is the browser's cue to
+/// offer to save a new password. `id` can be the password entry.
+pub fn formSubmitted(self: *AccessKit, id: dvui.Id) void {
+    if (!dvui.accesskit_enabled or dvui.backend.kind != .web) return;
+    const adapter = self.adapter orelse return;
+    c.accesskit_web_adapter_form_submitted(adapter, c.ACCESSKIT_TREE_ID_ROOT, id.asU64());
 }
 
 fn deactivateAccessibility(userdata: ?*anyopaque) callconv(.c) void {

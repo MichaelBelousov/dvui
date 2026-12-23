@@ -137,6 +137,9 @@ pub fn textEntryWidgets() void {
             .placeholder = "enter a password",
         }, .{});
 
+        // on the web, the browser offers to save the password
+        if (te.enter_pressed) dvui.currentWindow().accesskit.formSubmitted(te.data().id);
+
         te.deinit();
 
         if (dvui.buttonIcon(

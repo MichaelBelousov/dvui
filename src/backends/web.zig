@@ -32,6 +32,10 @@ var batch: struct {
 
 cursor_last: dvui.enums.Cursor = .wait,
 force_new_window: bool = true,
+ak_should_initialize: bool = dvui.accesskit_enabled,
+
+/// The name web.js gives the canvas in accesskit_web.js
+pub const accesskit_host = "dvui";
 
 const EventTemp = struct {
     kind: u8,
@@ -599,6 +603,14 @@ pub fn begin(_: *WebBackend, arena_in: std.mem.Allocator) !void {
 pub fn end(_: *WebBackend) !void {
     flushBatch();
     have_event = false;
+}
+
+pub fn accessKitShouldInitialize(self: *WebBackend) bool {
+    return self.ak_should_initialize;
+}
+
+pub fn accessKitInitInBegin(self: *WebBackend) !void {
+    self.ak_should_initialize = false;
 }
 
 pub fn pixelSize(_: *WebBackend) dvui.Size.Physical {

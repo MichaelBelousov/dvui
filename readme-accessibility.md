@@ -33,7 +33,7 @@ Not all combinations of backends and operating systems are currently supported.
 - Linux - Supports all backends in for shared and static libraries. SDL2, SDL3 and Raylib.
 - Windows - Support for all backends, except raylib static due to symbol clashes.
 - MacOS - Supports all backends in for shared and static libraries. SDL2, SDL3 and Raylib.
-- Web - Not currently supported by AccessKit but it is planned. 
+- Web - Supported with a build of AccessKit's web adapter, see [AccessKit on the web](#accesskit-on-the-web).
 
 When you compile you application with AccessKit enabled, most of the work is taken care of for you and your users will gain most of the benefits of accessibility support. However, DVUI doesn't know your application's intent or any semantic details about the UX, so it is not possible to automate everything. 
 
@@ -52,6 +52,28 @@ Example of setting a label for an image:
         .label = .{ .text = image_source.imageFile.name },
     });
 ```
+
+## AccessKit on the web
+
+On the web AccessKit mirrors the widgets as DOM elements laid over the canvas. They are transparent, but they are what a screen reader reads, and the element for the focused widget has the keyboard focus. Text entries become real `<input>` and `<textarea>` elements, so a browser's password manager can fill in a password entry and offer to save what was typed in it.
+
+No release of AccessKit has the web adapter yet, so the web backend builds it from source with cargo. That needs rust with its `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`):
+
+```
+zig build -Dbackend=web -Daccesskit=static serve-web-app
+```
+
+`accesskit_web.js` is installed next to `web.js`, which loads it when the wasm was built with AccessKit. An app with its own build gets it from the dvui dependency with `namedLazyPath("accesskit_web.js")`, and exports `accesskit_web_alloc` and `accesskit_web_event` from its wasm.
+
+A browser offers to save a password once it sees it submitted. A password `textEntry` can't know when that is, so say when what was entered is accepted:
+
+```
+var te = dvui.textEntry(@src(), .{ .password_char = "*" }, .{});
+if (te.enter_pressed) dvui.currentWindow().accesskit.formSubmitted(te.data().id);
+te.deinit();
+```
+
+The browser pairs the password with a username it finds in a text entry shown at the same time.
 
 ## Testing for accessibility
 

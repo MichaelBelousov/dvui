@@ -1061,6 +1061,11 @@ pub fn buildBackend(
                 "gpa_free",
                 "new_font",
             };
+            // called by accesskit_web.js
+            const accesskit_export_symbol_names = export_symbol_names ++ [_][]const u8{
+                "accesskit_web_alloc",
+                "accesskit_web_event",
+            };
 
             const web_mod = b.addModule("web", .{
                 .root_source_file = b.path("src/backends/web.zig"),
@@ -1071,6 +1076,14 @@ pub fn buildBackend(
             web_mod.export_symbol_names = export_symbol_names;
             dvui_opts.addChecks(web_mod, "web-backend");
             dvui_opts.addTests(web_mod, "web-backend");
+
+            const accesskit = dvui_opts.accesskit;
+            if (accesskit.enabled()) {
+                dvui_opts.accesskit_web = accessKitWeb(b);
+                // for users to serve next to web.js
+                if (dvui_opts.accesskit_web) |ak| b.addNamedLazyPath("accesskit_web.js", ak.js);
+            }
+            if (!target.result.cpu.arch.isWasm()) dvui_opts.accesskit = .off;
 
             // NOTE: exported module uses the standard target so it can be overridden by users
             const dvui_web = addDvuiModule("dvui_web", dvui_opts);
@@ -1095,7 +1108,8 @@ pub fn buildBackend(
                     .render_backend = .default,
                     .vertex_index = .u16,
                     .test_filters = dvui_opts.test_filters,
-                    .accesskit = .off,
+                    .accesskit = accesskit,
+                    .accesskit_web = dvui_opts.accesskit_web,
                     .libc = false,
                     .freetype = false,
                     .tiny_file_dialogs = false,
@@ -1111,7 +1125,7 @@ pub fn buildBackend(
                     .root_source_file = b.path("src/backends/web.zig"),
                     .single_threaded = true,
                 });
-                web_mod_wasm.export_symbol_names = export_symbol_names;
+                web_mod_wasm.export_symbol_names = if (accesskit.enabled()) accesskit_export_symbol_names else export_symbol_names;
 
                 const dvui_web_wasm = addDvuiModule("dvui_web_wasm", wasm_dvui_opts);
                 linkBackend(dvui_web_wasm, web_mod_wasm);
@@ -1224,6 +1238,54 @@ pub fn linkBackend(dvui_mod: *std.Build.Module, backend_mod: *std.Build.Module) 
     dvui_mod.addImport("backend", backend_mod);
 }
 
+/// What a release of accesskit-c has for other platforms, plus the JavaScript
+/// half of the web adapter.
+const AccessKitWeb = struct {
+    include: std.Build.LazyPath,
+    lib: std.Build.LazyPath,
+    js: std.Build.LazyPath,
+};
+
+/// No release of accesskit-c has AccessKit for the web yet, so this builds it
+/// from source. That needs cargo and rust's wasm32-unknown-unknown target.
+///
+/// Returns null until the lazy dependency is fetched.
+fn accessKitWeb(b: *std.Build) ?AccessKitWeb {
+    const source = b.lazyDependency("accesskit_source", .{}) orelse return null;
+    const manifest = source.path("Cargo.toml");
+    const rust_target = "wasm32-unknown-unknown";
+
+    const cargo_build = b.addSystemCommand(&.{ "cargo", "build", "--release", "--locked", "--target", rust_target, "--manifest-path" });
+    cargo_build.setName("cargo build accesskit");
+    cargo_build.addFileArg(manifest);
+    cargo_build.addFileInput(source.path("Cargo.lock"));
+    cargo_build.addArg("--target-dir");
+    const target_dir = cargo_build.addOutputDirectoryArg("target");
+
+    // accesskit_web.js comes with the crate of the web adapter, wherever
+    // cargo keeps that
+    const cargo_metadata = b.addSystemCommand(&.{ "cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", rust_target, "--manifest-path" });
+    cargo_metadata.setName("cargo metadata accesskit");
+    cargo_metadata.addFileArg(manifest);
+    cargo_metadata.addFileInput(source.path("Cargo.lock"));
+    const copy_js = b.addRunArtifact(b.addExecutable(.{
+        .name = "cargo-package-file",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/cargo_package_file.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    }));
+    copy_js.addFileArg(cargo_metadata.captureStdOut(.{}));
+    copy_js.addArgs(&.{ "accesskit_web", "js/accesskit_web.js" });
+
+    return .{
+        .include = source.path("include"),
+        .lib = target_dir.path(b, rust_target ++ "/release/libaccesskit.a"),
+        .js = copy_js.addOutputFileArg("accesskit_web.js"),
+    };
+}
+
 const DvuiModuleOptions = struct {
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -1234,6 +1296,7 @@ const DvuiModuleOptions = struct {
     use_llvm: ?bool = null,
     use_lld: ?bool = null,
     accesskit: AccesskitOptions = .off,
+    accesskit_web: ?AccessKitWeb = null,
     build_options: *std.Build.Step.Options,
     render_backend: RenderBackend,
     vertex_index: VertexIndex,
@@ -1463,7 +1526,22 @@ pub fn addDvuiModule(
     // the system integration option check has to always occur even if accesskit is disabled for
     // it to be displayed in the build help
     const accesskit_from_system = b.systemIntegrationOption("accesskit", .{});
-    if (opts.accesskit.enabled()) {
+    if (opts.accesskit.enabled() and target.result.cpu.arch.isWasm()) {
+        // null until the lazy dependency is fetched
+        if (opts.accesskit_web) |ak| {
+            const ak_translate_c = b.addTranslateC(.{
+                .root_source_file = b.path("src/accesskit-c.h"),
+                .target = target,
+                .optimize = optimize,
+                .link_libc = false,
+            });
+            ak_translate_c.addIncludePath(ak.include);
+            // accesskit.h includes stdlib.h but needs nothing from it
+            ak_translate_c.addIncludePath(b.addWriteFiles().add("stdlib.h", "").dirname());
+            dvui_mod.addImport("accesskit-c", ak_translate_c.createModule());
+            dvui_mod.addObjectFile(ak.lib);
+        }
+    } else if (opts.accesskit.enabled()) {
         if (b.lazyDependency("accesskit", .{})) |ak_dep| {
             const ak_translate_c = b.addTranslateC(.{
                 .root_source_file = b.path("src/accesskit-c.h"),
@@ -1744,6 +1822,11 @@ fn addWebExample(
     run_serve.addFileArg(output);
     run_serve.addFileArg(web_js);
     run_serve.addArtifactArg(web_test);
+
+    if (opts.accesskit_web) |ak| {
+        compile_step.dependOn(&b.addInstallFileWithDir(ak.js, install_dir, "accesskit_web.js").step);
+        run_serve.addFileArg(ak.js);
+    }
 
     b.getInstallStep().dependOn(compile_step);
 }

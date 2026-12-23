@@ -326,6 +326,11 @@ pub fn processEvents(self: *TextEntryWidget) void {
 pub fn draw(self: *TextEntryWidget) void {
     self.drawBeforeText();
 
+    // after events, so this frame's typing is included
+    if (self.data().options.role == .password_input and self.data().accesskit_node() != null) {
+        dvui.currentWindow().accesskit.passwordValue(self.data().id, self.text[0..self.len]);
+    }
+
     if (self.len == 0) {
         if (self.init_opts.placeholder) |placeholder| {
             if (self.data().accesskit_node()) |ak_node| {

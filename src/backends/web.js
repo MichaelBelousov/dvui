@@ -127,21 +127,49 @@ const fragmentShaderSource_webgl2 = `# version 300 es
 `;
 
 /**
+ * The part of AccessKit's `AccessKitWeb`, from accesskit_web.js, used here.
+ *
+ * @typedef {object} AccessKit
+ * @property {WebAssembly.ModuleImports} imports
+ * @property {(instance: WebAssembly.Instance) => void} attach
+ * @property {(id: string, element: Element) => void} setHost
+ * @property {(host: Element) => HTMLElement} rootFor
+ * @property {(host: Element) => HTMLElement | null} focusTarget
+ * @property {(host: Element) => boolean} containsFocus
+ * @property {(host: Element) => boolean} focus
+ * @property {(element: Element) => string | undefined} valueOf
+ */
+
+/**
  * @param {string | HTMLCanvasElement} canvas - A canvas element or string id of one
  * @param {DVUI.WasmArg} wasmRef - The url to the wasm file, to be used in `fetch`
  * @returns {Promise<Dvui>}
  */
-export function dvui(canvas, wasmRef) {
+export async function dvui(canvas, wasmRef) {
     const dvui = new Dvui();
-    const wasmPromise = typeof wasmRef === "string"
-        ? WebAssembly.instantiateStreaming(fetch(wasmRef), { dvui: dvui.imports })
-        : Promise.resolve(wasmRef);
-    return wasmPromise.then((result) => {
-        dvui.setInstance(result.instance);
-        dvui.setCanvas(canvas);
-        dvui.run();
-        return dvui;
-    });
+    /** @type {WebAssembly.Instance} */
+    let instance;
+    if (typeof wasmRef === "string") {
+        const module = await WebAssembly.compileStreaming(fetch(wasmRef));
+        /** @type {WebAssembly.Imports} */
+        const imports = { dvui: dvui.imports };
+        // dvui built with AccessKit needs the half of it that works on the DOM,
+        // which is served next to this file
+        if (WebAssembly.Module.imports(module).some((imp) => imp.module === "accesskit_web")) {
+            const url = new URL("./accesskit_web.js" + new URL(import.meta.url).search, import.meta.url);
+            const { AccessKitWeb } = await import(/* @vite-ignore */ url.href);
+            const accesskit = new AccessKitWeb({ inputPointerEvents: true });
+            dvui.setAccessKit(accesskit);
+            imports.accesskit_web = accesskit.imports;
+        }
+        instance = await WebAssembly.instantiate(module, imports);
+    } else {
+        instance = (await wasmRef).instance;
+    }
+    dvui.setInstance(instance);
+    dvui.setCanvas(canvas);
+    dvui.run();
+    return dvui;
 }
 
 const utf8decoder = new TextDecoder();
@@ -191,6 +219,8 @@ export class Dvui {
 
     /** @type {WebAssembly.Instance} */
     instance;
+    /** @type {AccessKit | null} */
+    accesskit = null;
     stopped = false;
     console_string = "";
     /** @type {HTMLInputElement} */
@@ -234,6 +264,21 @@ export class Dvui {
     // * on desktop it's needed for us to get text events (not just char down/up)
     // * on touch it's needed to show the on screen keyboard
     oskCheck() {
+        if (this.accesskit) {
+            // Focus goes to the element AccessKit made for the focused
+            // widget.  For a text widget that is an input, which does what
+            // hidden_input does below.
+            const canvas = /** @type {HTMLCanvasElement} */ (this.gl.canvas);
+            const target = this.accesskit.focusTarget(canvas);
+            const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+            if (target && (editable || this.textInputRect.length == 0)) {
+                // focus put on another of AccessKit's elements, by a screen
+                // reader say, is a request that dvui gets as an action
+                if (!this.accesskit.containsFocus(canvas)) this.accesskit.focus(canvas);
+                return;
+            }
+        }
+
         if (this.textInputRect.length == 0) {
             this.gl.canvas.focus();
         } else {
@@ -937,6 +982,10 @@ export class Dvui {
             wasm_cursor: (name_ptr, name_len) => {
                 const cursor_name = this.stringFromPointer(name_ptr, name_len);
                 this.gl.canvas.style.cursor = cursor_name;
+                if (this.accesskit) {
+                    const canvas = /** @type {HTMLCanvasElement} */ (this.gl.canvas);
+                    this.accesskit.rootFor(canvas).style.cursor = cursor_name;
+                }
             },
             wasm_text_input: (x, y, w, h) => {
                 if (w > 0 && h > 0) {
@@ -1077,6 +1126,18 @@ export class Dvui {
 
     setInstance(instance) {
         this.instance = instance;
+        this.accesskit?.attach(instance);
+    }
+
+    /**
+     * Needed before `setInstance` and `setCanvas` when dvui was built with
+     * AccessKit.  The wasm module then imports `accesskit.imports` as
+     * "accesskit_web".
+     *
+     * @param {AccessKit} accesskit an `AccessKitWeb` made with `inputPointerEvents`
+     */
+    setAccessKit(accesskit) {
+        this.accesskit = accesskit;
     }
 
     setCanvas(canvasSelectorOrCanvasElement) {
@@ -1119,6 +1180,9 @@ export class Dvui {
             alert("Unable to initialize WebGL.");
             return;
         }
+
+        // the name is web.zig's accesskit_host
+        this.accesskit?.setHost("dvui", canvas);
 
         if (!this.webgl2) {
             const ext = this.gl.getExtension("OES_element_index_uint");
@@ -1359,8 +1423,19 @@ export class Dvui {
         }
         this.init();
 
+        // With AccessKit the inputs it makes for text widgets sit over the
+        // canvas, and one of its elements has the keyboard focus.
+        const accesskit_root = this.accesskit?.rootFor(/** @type {HTMLCanvasElement} */ (this.gl.canvas));
+        /**
+         * @param {string} type
+         * @param {(ev: any) => void} listener */
+        const listen = (type, listener) => {
+            this.gl.canvas.addEventListener(type, listener);
+            accesskit_root?.addEventListener(type, listener);
+        };
+
         // event listeners
-        this.gl.canvas.addEventListener("contextmenu", (ev) => {
+        listen("contextmenu", (ev) => {
             ev.preventDefault();
         });
         window.addEventListener("resize", (ev) => {
@@ -1372,7 +1447,7 @@ export class Dvui {
             });
             resizeObserver.observe(this.gl.canvas);
         }
-        this.gl.canvas.addEventListener("mousemove", (ev) => {
+        listen("mousemove", (ev) => {
             if (this.stopped) return;
             let rect = this.gl.canvas.getBoundingClientRect();
             let x = (ev.clientX - rect.left) / (rect.right - rect.left) *
@@ -1382,17 +1457,17 @@ export class Dvui {
             this.instance.exports.add_event(1, 0, 0, x, y);
             this.requestRender();
         });
-        this.gl.canvas.addEventListener("mousedown", (ev) => {
+        listen("mousedown", (ev) => {
             if (this.stopped) return;
             this.instance.exports.add_event(2, ev.button, 0, 0, 0);
             this.requestRender();
         });
-        this.gl.canvas.addEventListener("mouseup", (ev) => {
+        listen("mouseup", (ev) => {
             if (this.stopped) return;
             this.instance.exports.add_event(3, ev.button, 0, 0, 0);
             this.requestRender();
         });
-        this.gl.canvas.addEventListener("wheel", (ev) => {
+        listen("wheel", (ev) => {
             if (this.stopped) return;
             ev.preventDefault();
 
@@ -1514,7 +1589,7 @@ export class Dvui {
                 this.requestRender();
             }
         };
-        this.gl.canvas.addEventListener("keydown", keydown.bind(this));
+        listen("keydown", keydown.bind(this));
         this.hidden_input.addEventListener("keydown", keydown.bind(this));
 
         let keyup = (ev) => {
@@ -1531,11 +1606,15 @@ export class Dvui {
             );
             this.requestRender();
         };
-        this.gl.canvas.addEventListener("keyup", keyup.bind(this));
+        listen("keyup", keyup.bind(this));
         this.hidden_input.addEventListener("keyup", keyup.bind(this));
 
-        this.hidden_input.addEventListener("beforeinput", (ev) => {
+        /** @param {InputEvent} ev */
+        const beforeinput = (ev) => {
             if (this.stopped) return;
+            // Firefox fills in a saved password this way.  The text has to
+            // get into the input, AccessKit then passes on the new value.
+            if (ev.inputType === "insertReplacementText" && ev.target !== this.hidden_input) return;
             ev.preventDefault();
             if (ev.data && !ev.isComposing) {
                 const str = utf8encoder.encode(ev.data);
@@ -1549,8 +1628,12 @@ export class Dvui {
                 );
                 this.requestRender();
             }
-        });
-        this.hidden_input.addEventListener("compositionend", (ev) => {
+        };
+        this.hidden_input.addEventListener("beforeinput", beforeinput);
+        accesskit_root?.addEventListener("beforeinput", beforeinput);
+
+        /** @param {CompositionEvent} ev */
+        const compositionend = (ev) => {
             if (this.stopped) return;
             if (ev.data) {
                 const str = utf8encoder.encode(ev.data);
@@ -1564,10 +1647,13 @@ export class Dvui {
                 );
                 this.requestRender();
             }
-            // Reset value to empty after composition maybe put text there
-            ev.target.value = "";
-        });
-        this.gl.canvas.addEventListener("touchstart", (ev) => {
+            // Composition maybe put text there, go back to what dvui has
+            const input = /** @type {HTMLInputElement} */ (ev.target);
+            input.value = this.accesskit?.valueOf(input) ?? "";
+        };
+        this.hidden_input.addEventListener("compositionend", compositionend);
+        accesskit_root?.addEventListener("compositionend", compositionend);
+        listen("touchstart", (ev) => {
             if (this.stopped) return;
             ev.preventDefault();
             let rect = this.gl.canvas.getBoundingClientRect();
@@ -1588,7 +1674,7 @@ export class Dvui {
             }
             this.requestRender();
         });
-        this.gl.canvas.addEventListener("touchend", (ev) => {
+        listen("touchend", (ev) => {
             if (this.stopped) return;
             ev.preventDefault();
             let rect = this.gl.canvas.getBoundingClientRect();
@@ -1614,7 +1700,7 @@ export class Dvui {
             this.oskCheck();
             this.requestRender();
         });
-        this.gl.canvas.addEventListener("touchmove", (ev) => {
+        listen("touchmove", (ev) => {
             if (this.stopped) return;
             ev.preventDefault();
             let rect = this.gl.canvas.getBoundingClientRect();

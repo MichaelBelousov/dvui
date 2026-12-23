@@ -82,6 +82,13 @@
             .hash = "N-V-__8AAEFGZhErLHq9UH3Pw21WPLBLfjYaqLIboPjbQHTB",
             .lazy = true,
         },
+        // No release has AccessKit for the web yet, so the web backend builds
+        // it from this source with cargo.
+        .accesskit_source = .{
+            .url = "git+https://github.com/MichaelBelousov/accesskit-c#c3e05511cd17317a81ff75360b54d99d94f3a775",
+            .hash = "N-V-__8AALYxCABCJPlkG2FxY52NwlYXafEA9SLVUDBoqxmD",
+            .lazy = true,
+        },
 
         // Experimental zig bindings, any zig based backend will be located here
         .raylib_zig = .{

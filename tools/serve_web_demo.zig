@@ -34,9 +34,8 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-var html: Response = .{ .mime = "text/html", .location = undefined, .content = undefined, .etag = undefined };
-var js: Response = .{ .mime = "text/javascript", .location = undefined, .content = undefined, .etag = undefined };
-var wasm: Response = .{ .mime = "application/wasm", .location = undefined, .content = undefined, .etag = undefined };
+/// The first is the page served at the root
+var responses: []Response = &.{};
 
 const not_found: std.http.Status = .not_found;
 const not_found_phrase = not_found.phrase().?;
@@ -52,23 +51,34 @@ fn responseForLocation(location: []const u8) ?Response {
     const uri = std.Uri.parseAfterScheme("http", location) catch return null;
     var path_buf: [32]u8 = undefined;
     const path = uri.path.toRaw(&path_buf) catch return null;
-    return if (path.len == 0 or std.mem.eql(u8, path, "/") or std.mem.eql(u8, path, html.location))
-        html
-    else if (std.mem.eql(u8, path, js.location))
-        js
-    else if (std.mem.eql(u8, path, wasm.location))
-        wasm
+    if (path.len == 0 or std.mem.eql(u8, path, "/")) return responses[0];
+    for (responses) |response| {
+        if (std.mem.eql(u8, path, response.location)) return response;
+    }
+    return null;
+}
+
+fn mimeForPath(path: []const u8) []const u8 {
+    const extension = std.fs.path.extension(path);
+    return if (std.mem.eql(u8, extension, ".html"))
+        "text/html"
+    else if (std.mem.eql(u8, extension, ".js"))
+        "text/javascript"
+    else if (std.mem.eql(u8, extension, ".wasm"))
+        "application/wasm"
     else
-        null;
+        "application/octet-stream";
 }
 
 fn readFiles(io: Io, arena: Allocator, args: []const [:0]const u8) !void {
     const cwd: Io.Dir = .cwd();
     var read_buf: [1024]u8 = undefined;
-    for (args[1..4], [_]*Response{ &html, &js, &wasm }) |path, response| {
+    responses = try arena.alloc(Response, args.len - 1);
+    for (args[1..], responses) |path, *response| {
         const file = try cwd.openFile(io, path, .{});
         defer file.close(io);
 
+        response.mime = mimeForPath(path);
         response.location = try std.fmt.allocPrint(arena, "/{s}", .{ std.fs.path.basename(path) });
 
         var file_reader = file.reader(io, &read_buf);
