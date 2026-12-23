@@ -19,7 +19,7 @@ prev_focused_id: dvui.Id = .zero,
 // Safe for read-only access from gui-thread, without mutex.
 nodes: std.array_hash_map.Auto(dvui.Id, *Node) = .empty,
 // Note: Any access to `action_requests` must be protected by `mutex`.
-action_requests: std.ArrayList(ActionRequest) = .empty,
+action_requests: std.ArrayList(*ActionRequest) = .empty,
 
 // null means don't add text runs
 text_run_parent: ?dvui.Id = null,
@@ -444,13 +444,13 @@ fn processActions(self: *AccessKit) void {
             Action.click => {
                 const ak_node = self.nodes.get(@fromBackingInt(@intCast(request.target_node))) orelse {
                     log.debug("Action {d} received for a target {x} without a node.", .{ request.action, request.target_node });
-                    return;
+                    continue;
                 };
                 const bounds = blk: {
                     const bounds_maybe = nodeBounds(ak_node);
                     if (bounds_maybe.has_value) break :blk bounds_maybe.value;
                     log.debug("Action {d} received for a target {x} without node bounds.", .{ request.action, request.target_node });
-                    return;
+                    continue;
                 };
                 const click_point: dvui.Point.Physical = .{ .x = @floatCast((bounds.x0 + bounds.x1) / 2), .y = @floatCast((bounds.y0 + bounds.y1) / 2) };
 
@@ -466,14 +466,14 @@ fn processActions(self: *AccessKit) void {
             Action.set_value => {
                 const ak_node = self.nodes.get(@fromBackingInt(@intCast(request.target_node))) orelse {
                     log.debug("Action {d} received for a target {x} without a node.", .{ request.action, request.target_node });
-                    return;
+                    continue;
                 };
                 if (request.data.has_value) {
                     const bounds = _: {
                         const bounds_maybe = nodeBounds(ak_node);
                         if (bounds_maybe.has_value) break :_ bounds_maybe.value;
                         log.debug("Action {d} received for a target {x} without node bounds.", .{ request.action, request.target_node });
-                        return;
+                        continue;
                     };
                     const mid_point: dvui.Point.Physical = .{ .x = @floatCast((bounds.x0 + bounds.x1) / 2), .y = @floatCast((bounds.y0 + bounds.y1) / 2) };
                     _ = window.addEventFocus(.{ .pt = mid_point, .target_id = @fromBackingInt(@intCast(request.target_node)) }) catch |err| logEventAddError(@src(), err);
@@ -502,7 +502,7 @@ fn processActions(self: *AccessKit) void {
                         request.data.has_value,
                         request.data.value.tag,
                     });
-                    return;
+                    continue;
                 }
                 // Anchor is the 'start' or non-moving part of the selection. Focus is the 'end' or moving part.
                 const anchor: TextPosition = request.data.value.unnamed_0.unnamed_7.set_text_selection.anchor;
@@ -543,6 +543,7 @@ fn processActions(self: *AccessKit) void {
         }
     }
     if (self.action_requests.items.len > 0) {
+        for (self.action_requests.items) |request| actionRequestFree(request);
         self.action_requests.clearRetainingCapacity();
         dvui.refresh(window, @src(), null);
     }
@@ -668,6 +669,7 @@ pub fn deinit(self: *AccessKit) void {
 
     const window: *dvui.Window = @alignCast(@fieldParentPtr("accesskit", self));
 
+    for (self.action_requests.items) |request| actionRequestFree(request);
     self.action_requests.clearAndFree(window.gpa);
     self.nodes.clearAndFree(window.gpa);
     self.text_runs.clearAndFree(window.gpa);
@@ -747,8 +749,6 @@ pub fn initialTreeUpdate(instance: ?*anyopaque) callconv(.c) ?*TreeUpdate {
 /// Any action requests which occur are processed at the end of the frame, during pushUpdates()
 /// Note: This callback can occur on a non-gui thread.
 fn doAction(request: [*c]c.accesskit_action_request, userdata: ?*anyopaque) callconv(.c) void {
-    defer actionRequestFree(request);
-
     var self: *AccessKit = @ptrCast(@alignCast(userdata));
 
     const io = dvui.io;
@@ -756,8 +756,10 @@ fn doAction(request: [*c]c.accesskit_action_request, userdata: ?*anyopaque) call
     defer self.mutex.unlock(io);
 
     const window: *dvui.Window = @alignCast(@fieldParentPtr("accesskit", self));
-    self.action_requests.append(window.gpa, request.?.*) catch |err| {
+    // The request owns its data, so it is kept until it has been processed.
+    self.action_requests.append(window.gpa, request) catch |err| {
         dvui.logError(@src(), err, "AccessKit: Unable to add action request", .{});
+        actionRequestFree(request);
     };
     dvui.refresh(window, @src(), null);
 }
