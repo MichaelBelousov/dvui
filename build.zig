@@ -1080,8 +1080,10 @@ pub fn buildBackend(
             const accesskit = dvui_opts.accesskit;
             if (accesskit.enabled()) {
                 dvui_opts.accesskit_web = accessKitWeb(b);
-                // for users to serve next to web.js
-                if (dvui_opts.accesskit_web) |ak| b.addNamedLazyPath("accesskit_web.js", ak.js);
+                // For users to serve next to web.js. Until the lazy dependency
+                // is fetched any path stands in, the build is then configured
+                // again.
+                b.addNamedLazyPath("accesskit_web.js", if (dvui_opts.accesskit_web) |ak| ak.js else b.path("build.zig"));
             }
             if (!target.result.cpu.arch.isWasm()) dvui_opts.accesskit = .off;
 
@@ -1529,15 +1531,19 @@ pub fn addDvuiModule(
     if (opts.accesskit.enabled() and target.result.cpu.arch.isWasm()) {
         // null until the lazy dependency is fetched
         if (opts.accesskit_web) |ak| {
+            // accesskit.h includes headers of libc but needs nothing from
+            // them. Only a freestanding target, which has no libc, can do
+            // without: its stdint.h and the like are the compiler's own, and
+            // an empty stdlib.h is enough.
+            const freestanding = target.result.os.tag == .freestanding;
             const ak_translate_c = b.addTranslateC(.{
                 .root_source_file = b.path("src/accesskit-c.h"),
                 .target = target,
                 .optimize = optimize,
-                .link_libc = false,
+                .link_libc = !freestanding,
             });
             ak_translate_c.addIncludePath(ak.include);
-            // accesskit.h includes stdlib.h but needs nothing from it
-            ak_translate_c.addIncludePath(b.addWriteFiles().add("stdlib.h", "").dirname());
+            if (freestanding) ak_translate_c.addIncludePath(b.addWriteFiles().add("stdlib.h", "").dirname());
             dvui_mod.addImport("accesskit-c", ak_translate_c.createModule());
             dvui_mod.addObjectFile(ak.lib);
         }
