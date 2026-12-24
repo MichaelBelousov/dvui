@@ -37,6 +37,8 @@ Not all combinations of backends and operating systems are currently supported.
 - MacOS - Supports all backends in for shared and static libraries. SDL2, SDL3 and Raylib.
 - Web - Supported with a build of AccessKit's web adapter, see [AccessKit on the web](#accesskit-on-the-web).
 
+A static library made by rust, like AccessKit's, has some of rust's own symbols. On Linux and MacOS `static` links next to another such library all the same. On Windows that takes `shared`.
+
 When you compile you application with AccessKit enabled, most of the work is taken care of for you and your users will gain most of the benefits of accessibility support. However, DVUI doesn't know your application's intent or any semantic details about the UX, so it is not possible to automate everything. 
 
 As examples, any images should be given an accessible label by passing the .label option. When placing radio button in a radio group it is also helpful to supply a label to the group.

@@ -1428,6 +1428,23 @@ fn accessKitPath(b: *std.Build, target: std.Build.ResolvedTarget, ak_dep: *std.B
     }
 }
 
+/// AccessKit's static library defines a few of rust's own symbols, as does
+/// any static library made by rust. In this copy they are weak, so that the
+/// two link into one executable.
+fn accessKitStaticLib(b: *std.Build, target: std.Build.ResolvedTarget, ak_dep: *std.Build.Dependency) std.Build.LazyPath {
+    const weaken = b.addRunArtifact(b.addExecutable(.{
+        .name = "weaken-archive-symbols",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/weaken_archive_symbols.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    }));
+    weaken.addFileArg(accessKitPath(b, target, ak_dep, .static, false).path(b, "libaccesskit.a"));
+    weaken.addArg("accesskit_");
+    return weaken.addOutputFileArg("libaccesskit.a");
+}
+
 fn accessKitLibName(target: std.Build.ResolvedTarget) []const u8 {
     return if (target.result.os.tag == .windows) "accesskit.dll" //
     else if (target.result.os.tag.isDarwin()) "libaccesskit.dylib" //
@@ -1566,10 +1583,14 @@ pub fn addDvuiModule(
             ak_translate_c.addIncludePath(ak_dep.path("include"));
             dvui_mod.addImport("accesskit-c", ak_translate_c.createModule());
 
-            if (!accesskit_from_system) {
-                dvui_mod.addLibraryPath(accessKitPath(b, target, ak_dep, opts.accesskit, false));
+            if (opts.accesskit == .static and !accesskit_from_system and target.result.ofmt != .coff) {
+                dvui_mod.addObjectFile(accessKitStaticLib(b, target, ak_dep));
+            } else {
+                if (!accesskit_from_system) {
+                    dvui_mod.addLibraryPath(accessKitPath(b, target, ak_dep, opts.accesskit, false));
+                }
+                dvui_mod.linkSystemLibrary("accesskit", .{});
             }
-            dvui_mod.linkSystemLibrary("accesskit", .{});
 
             if (target.result.os.tag == .linux) {
                 dvui_mod.linkSystemLibrary("unwind", .{});
