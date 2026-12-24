@@ -301,6 +301,15 @@ pub fn build(b: *std.Build) !void {
     );
 
     const accesskit = b.option(AccesskitOptions, "accesskit", "Build with AccessKit support") orelse .off;
+    if (accesskit == .shared and accessKitSupported(target)) {
+        // For an app with its own build to install next to its executable.
+        // Until the lazy dependency is fetched any path stands in, the build
+        // is then configured again.
+        b.addNamedLazyPath("accesskit_shared_lib", if (b.lazyDependency("accesskit", .{})) |ak_dep|
+            accessKitPath(b, target, ak_dep, accesskit, true)
+        else
+            b.path("build.zig"));
+    }
 
     build_options.addOption(
         AccesskitOptions,

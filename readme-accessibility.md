@@ -29,6 +29,8 @@ The overhead of creating AccessKit nodes is only incurred when the operating sys
 
 AccessKit can be included as either a static or dynamic link library. Use `-Daccesskit=static` or `-Daccesskit=shared` to enable AccessKit support. 
 
+An app with its own build that uses `shared` has to put AccessKit's library where its executable finds it. The dvui dependency has the library as `namedLazyPath("accesskit_shared_lib")`.
+
 Not all combinations of backends and operating systems are currently supported. 
 - Linux - Supports all backends in for shared and static libraries. SDL2, SDL3 and Raylib.
 - Windows - Support for all backends, except raylib static due to symbol clashes.
